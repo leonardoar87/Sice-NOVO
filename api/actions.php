@@ -235,7 +235,7 @@ try {
                 respond(['ok' => false, 'error' => 'Preencha os campos obrigatórios do insumo (nome, quantidade e estoque mínimo).']);
             }
             if (!is_valid_stock_location($location)) {
-                respond(['ok' => false, 'error' => 'Selecione um estoque válido (Estoque Seco, Adega Bar, Câmara Fria ou Freezer 1 a 5).']);
+                respond(['ok' => false, 'error' => 'Selecione um estoque válido (Estoque Seco, Estoque de Bebidas, Adega Bar, Câmara Fria ou Freezer 1 a 5).']);
             }
 
             $ctrlResult = normalize_product_control_fields(
@@ -397,7 +397,7 @@ try {
             }
 
             if (!is_valid_stock_location($location) && $location !== (string) $cur['location']) {
-                respond(['ok' => false, 'error' => 'Selecione um estoque válido (Estoque Seco, Adega Bar, Câmara Fria ou Freezer 1 a 5).']);
+                respond(['ok' => false, 'error' => 'Selecione um estoque válido (Estoque Seco, Estoque de Bebidas, Adega Bar, Câmara Fria ou Freezer 1 a 5).']);
             }
 
             $ctrlResult = normalize_product_control_fields(

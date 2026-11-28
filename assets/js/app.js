@@ -53,6 +53,7 @@
   const LABEL_UNITS = ['UN', 'KG', 'G', 'L', 'ML', 'FARDO', 'CAIXA'];
   const STOCK_LOCATIONS = [
     'Estoque Seco',
+    'Estoque de Bebidas',
     'Adega Bar',
     'Câmara Fria',
     'Freezer 1',
@@ -1377,7 +1378,7 @@
               const isOperational = state.user.role === 'operational';
               editorHtml = `
               <details class="record-editor">
-                <summary>Editar baixa</summary>
+                <summary class="record-editor-summary--exit">Editar baixa</summary>
                 <form data-action="updateExit">
                   <input type="hidden" name="id" value="${esc(m.id)}">
                   <div class="form-grid">
