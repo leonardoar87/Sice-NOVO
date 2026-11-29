@@ -4,7 +4,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/../config/auth.php';
 
 $user = current_user();
-if (!$user || !is_manager($user)) {
+if (!$user || !is_manager($user) || !can_view_financial_data($user)) {
     http_response_code(403);
     exit('Acesso negado.');
 }

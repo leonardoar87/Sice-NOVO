@@ -766,7 +766,7 @@ try {
             if ($reason === 'Outros' && $otherReason === '') {
                 respond(['ok' => false, 'error' => 'Descreva o motivo da baixa.']);
             }
-            if ($user['role'] === 'operational' && $type === 'exit' && !in_array($operationalArea, ['kitchen', 'bar'], true)) {
+            if (!is_manager($user) && $type === 'exit' && !in_array($operationalArea, ['kitchen', 'bar'], true)) {
                 respond(['ok' => false, 'error' => 'Selecione cozinha ou bar.']);
             }
 
@@ -811,7 +811,7 @@ try {
             $prodClass = resolve_product_classification((string) $product['category'], $product['catalog_type'] !== null ? (string) $product['catalog_type'] : null);
             $rules = classification_rules($prodClass);
 
-            $entryCost = ($type === 'entry') ? post_number('unitCost') : null;
+            $entryCost = ($type === 'entry' && can_view_financial_data($user)) ? post_number('unitCost') : null;
             $receivedDate = ($type === 'entry') ? post_date('receivedDate') : null;
             $entryManufacturedAt = ($type === 'entry' && $rules['usesManufacturedAt']) ? post_date('manufacturedAt') : null;
             $entryExpiryDate = ($type === 'entry' && $rules['hasExpiry']) ? post_date('expiryDate') : null;
@@ -882,7 +882,7 @@ try {
                 ':unit_cost'        => ($entryCost !== null && $entryCost >= 0) ? round($entryCost, 2) : null,
                 ':manufactured_at'  => $entryManufacturedAt,
                 ':expiry_date'      => $entryExpiryDate,
-                ':operational_area' => ($user['role'] === 'operational' && $type === 'exit') ? $operationalArea : null,
+                ':operational_area' => (!is_manager($user) && $type === 'exit') ? $operationalArea : null,
                 ':created_by'       => $user['id'],
             ]);
             $movId = (int) $pdo->lastInsertId();
@@ -1006,7 +1006,7 @@ try {
             if ($reason === 'Outros' && $otherReason === '') {
                 respond(['ok' => false, 'error' => 'Descreva o motivo da baixa.']);
             }
-            if ($user['role'] === 'operational' && !in_array($operationalArea, ['kitchen', 'bar'], true)) {
+            if (!is_manager($user) && !in_array($operationalArea, ['kitchen', 'bar'], true)) {
                 respond(['ok' => false, 'error' => 'Selecione cozinha ou bar.']);
             }
             if ($operationalArea !== '' && !in_array($operationalArea, ['kitchen', 'bar', 'storekeeper'], true)) {
@@ -1142,7 +1142,7 @@ try {
         // 10. Criar pedido de compra
         // -------------------------------------------------------------------
         case 'createPurchaseOrder': {
-            if (!is_manager($user)) {
+            if (!is_manager($user) || !can_view_financial_data($user)) {
                 respond(['ok' => false, 'error' => 'Seu perfil não acessa compras.'], 403);
             }
             $title = post_text('title');
@@ -1189,7 +1189,7 @@ try {
         // 11. Atualizar pedido de compra
         // -------------------------------------------------------------------
         case 'updatePurchaseOrder': {
-            if (!is_manager($user)) {
+            if (!is_manager($user) || !can_view_financial_data($user)) {
                 respond(['ok' => false, 'error' => 'Seu perfil não acessa compras.'], 403);
             }
             $ordId = (int) post_text('id', 20);
@@ -1241,7 +1241,7 @@ try {
         // 12. Remover pedido de compra
         // -------------------------------------------------------------------
         case 'deletePurchaseOrder': {
-            if (!is_manager($user)) {
+            if (!is_manager($user) || !can_view_financial_data($user)) {
                 respond(['ok' => false, 'error' => 'Seu perfil não acessa compras.'], 403);
             }
             $ordId = (int) post_text('id', 20);
@@ -1399,7 +1399,7 @@ try {
         // 14. Upload de comprovante de compra
         // -------------------------------------------------------------------
         case 'uploadReceipt': {
-            if (!is_manager($user)) {
+            if (!is_manager($user) || !can_view_financial_data($user)) {
                 respond(['ok' => false, 'error' => 'Seu perfil não acessa compras.'], 403);
             }
             $file = $_FILES['file'] ?? null;

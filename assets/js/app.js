@@ -16,6 +16,32 @@
     storekeeper: 'Almoxarife',
   };
 
+  function isManagerRole(role) {
+    return role === 'owner' || role === 'storekeeper';
+  }
+
+  function canViewFinancialData(user = null) {
+    const targetUser = user || (typeof state !== 'undefined' ? state.user : null);
+    if (!targetUser || !isManagerRole(targetUser.role)) return false;
+    if (
+      !user &&
+      typeof state !== 'undefined' &&
+      state.permissions &&
+      typeof state.permissions.canViewFinancial === 'boolean'
+    ) {
+      return state.permissions.canViewFinancial;
+    }
+    return true;
+  }
+
+  function canAccessScreen(screen, user = null) {
+    const targetUser = user || (typeof state !== 'undefined' ? state.user : null);
+    if (!targetUser) return false;
+    if (screen === 'Equipe') return targetUser.role === 'owner';
+    if (screen === 'Compras' || screen === 'Relatórios') return canViewFinancialData(targetUser);
+    return true;
+  }
+
   const CATALOG_TYPE_LABELS = {
     perishable: 'Perecível',
     'non-perishable': 'Não Perecível',
@@ -87,7 +113,7 @@
     'Freezer 5',
   ];
   const PRODUCT_DRAFT_STORAGE_KEY = 'sice_new_product_draft_v1';
-  const INVENTORY_CODE_FORMATS = ['qr_code', 'ean_13', 'ean_8', 'code_128', 'upc_a', 'upc_e'];
+  const QR_CODE_FORMATS = ['qr_code'];
 
   const SEASONALITY = {
     regular: { label: 'Operação regular', factor: 1, note: 'Demanda dentro da média histórica.' },
@@ -479,6 +505,10 @@
 
   const state = {
     user: initialData.user || null,
+    permissions:
+      initialData.permissions && typeof initialData.permissions === 'object'
+        ? initialData.permissions
+        : null,
     products: Array.isArray(initialData.products) ? initialData.products : [],
     movements: Array.isArray(initialData.movements) ? initialData.movements : [],
     receipts: Array.isArray(initialData.receipts) ? initialData.receipts : [],
@@ -535,7 +565,7 @@
     openingStock: 0,
     purchases: 0,
     closingStock: 0,
-    revenue: 45000,
+    revenue: 0,
     season: 'regular',
 
     // Etiquetas
@@ -551,9 +581,9 @@
     labelQr: '',
     labelPng: '',
 
-    // Leitor QR
+    // Leitor QR Code
     qrActive: false,
-    qrStatus: 'Ative a câmera e aponte para uma etiqueta criada pelo SICE.',
+    qrStatus: 'Ative a câmera e aponte para o QR Code gerado pelo SICE.',
     qrManualProduct: '',
     qrSimulating: false,
     qrStream: null,
@@ -605,9 +635,42 @@
 
   applyTheme(state.theme);
 
+  function sanitizeFinancialStateForUser() {
+    if (canViewFinancialData()) return;
+    state.products = state.products.map((p) => {
+      if (!p || typeof p !== 'object') return p;
+      const copy = { ...p };
+      delete copy.unitCost;
+      return copy;
+    });
+    state.movements = state.movements.map((m) => {
+      if (!m || typeof m !== 'object') return m;
+      const copy = { ...m };
+      delete copy.unitCost;
+      if (copy.product && typeof copy.product === 'object') {
+        const prodCopy = { ...copy.product };
+        delete prodCopy.unitCost;
+        copy.product = prodCopy;
+      }
+      return copy;
+    });
+    state.receipts = [];
+    state.orders = [];
+    state.openingStock = 0;
+    state.purchases = 0;
+    state.closingStock = 0;
+    state.revenue = 0;
+    state.cmvInit = false;
+  }
+
+  sanitizeFinancialStateForUser();
+
   function applyAppState(data) {
     if (!data) return;
     if (data.user) state.user = data.user;
+    if (data.permissions && typeof data.permissions === 'object') {
+      state.permissions = data.permissions;
+    }
     state.products = Array.isArray(data.products) ? data.products : [];
     state.movements = Array.isArray(data.movements) ? data.movements : [];
     state.receipts = Array.isArray(data.receipts) ? data.receipts : [];
@@ -616,6 +679,10 @@
     state.supportTickets = Array.isArray(data.supportTickets) ? data.supportTickets : state.supportTickets;
     state.stateHistory = Array.isArray(data.stateHistory) ? data.stateHistory : state.stateHistory;
     state.cmvInit = false;
+    sanitizeFinancialStateForUser();
+    if (!canAccessScreen(state.active)) {
+      state.active = 'Visão geral';
+    }
     if (state.selectedProductId && !getSelectedProduct()) {
       state.selectedProductId = null;
     }
@@ -926,6 +993,13 @@
   }
 
   function navigate(screen) {
+    if (!canAccessScreen(screen)) {
+      if (!canAccessScreen(state.active)) {
+        state.active = 'Visão geral';
+        render();
+      }
+      return;
+    }
     if (screen === state.active) {
       if (state.mobile) {
         closeMobileSidebar({ restoreScroll: true });
@@ -944,9 +1018,10 @@
 
   function goBack() {
     if (state.active === 'Ler QR Code') stopQrScanner();
-    const previous = state.screenHistory.length
+    const candidate = state.screenHistory.length
       ? state.screenHistory[state.screenHistory.length - 1]
       : 'Visão geral';
+    const previous = canAccessScreen(candidate) ? candidate : 'Visão geral';
     state.screenHistory = state.screenHistory.slice(0, -1);
     state.active = previous;
     state.mobile = false;
@@ -1128,13 +1203,16 @@
   // Telas do Dashboard
   // ---------------------------------------------------------------------------
   function overviewHtml(canManageInventory) {
+    const canSeeFinancial = canViewFinancialData();
     const activeProducts = state.products.filter((p) => p.active !== false);
     const attention = activeProducts.filter(needsAttention);
     const lowStock = activeProducts.filter(isLowStock);
-    const totalValue = activeProducts.reduce(
-      (sum, p) => sum + Number(p.quantity) * Number(p.unitCost || 0),
-      0
-    );
+    const totalValue = canSeeFinancial
+      ? activeProducts.reduce(
+          (sum, p) => sum + Number(p.quantity) * Number(p.unitCost || 0),
+          0
+        )
+      : null;
     const firstName = (state.user.name || '').split(' ')[0];
     const greeting = getBrasiliaGreeting();
 
@@ -1161,9 +1239,9 @@
           </button>
         </div>
       </section>
-      <section class="metrics-grid ${!canManageInventory ? 'metrics-grid--operational' : ''}">
+      <section class="metrics-grid ${!canSeeFinancial ? 'metrics-grid--operational' : ''}">
         ${
-          canManageInventory
+          canSeeFinancial
             ? `
           <article class="metric-card metric-card--dark">
             ${icon('boxes', 22)}
@@ -1330,6 +1408,7 @@
               (canManage || String(m.createdBy?.id ?? '') === String(state.user?.id ?? ''));
             let editorHtml = '';
 
+            const canSeeFinancial = canViewFinancialData();
             if (canManage && m.type === 'entry') {
               const prodCls = product ? getProductClassification(product) : 'perishable';
               const prodRules = getClassificationRules(prodCls);
@@ -1357,10 +1436,16 @@
                       <span>Recebido em</span>
                       <input name="receivedDate" type="date" value="${esc((m.receivedDate || '').slice(0, 10))}">
                     </label>
+                    ${
+                      canSeeFinancial
+                        ? `
                     <label class="form-field">
                       <span>Custo unitário</span>
                       <input name="unitCost" type="number" min="0" step="any" value="${esc(m.unitCost ?? '')}">
                     </label>
+                    `
+                        : ''
+                    }
                     ${
                       prodRules.usesManufacturedAt
                         ? `
@@ -1399,7 +1484,7 @@
                 ? exitReasons
                 : [m.reason, ...exitReasons];
               const isOther = m.reason === 'Outros';
-              const isOperational = state.user.role === 'operational';
+              const isOperational = !isManagerRole(state.user.role);
               editorHtml = `
               <details class="record-editor">
                 <summary class="record-editor-summary--exit">Editar baixa</summary>
@@ -1652,6 +1737,7 @@
   }
 
   function purchasesHtml() {
+    if (!canViewFinancialData()) return '';
     const activeProducts = state.products.filter((p) => p.active !== false);
     const ordersHtml = state.orders.length
       ? state.orders
@@ -1870,6 +1956,7 @@
   }
 
   function computeReportContext() {
+    if (!canViewFinancialData()) return null;
     const activeProducts = state.products.filter((p) => p.active !== false);
     const exits = state.movements.filter((m) => m.type === 'exit');
     const stockValue = activeProducts.reduce(
@@ -1950,7 +2037,9 @@
   }
 
   function updateReportDynamicNumbers() {
+    if (!canViewFinancialData()) return;
     const ctx = computeReportContext();
+    if (!ctx) return;
     const cmvEl = document.getElementById('cmv-result-value');
     const rateEl = document.getElementById('cmv-rate-value');
     const noteEl = document.getElementById('season-note');
@@ -1964,7 +2053,9 @@
   }
 
   function reportsHtml(isOwner) {
+    if (!canViewFinancialData()) return '';
     const ctx = computeReportContext();
+    if (!ctx) return '';
     const lowCount = state.products.filter(isLowStock).length;
 
     // Consumo mensal dinâmico (últimos 8 meses: Alimentos vs Bebidas)
@@ -3106,19 +3197,19 @@
   function qrScannerHtml(managementMode) {
     return `
       ${pageTitleHtml(
-        'BAIXA RÁPIDA',
-        'Ler código de barras ou QR',
+        'LEITURA DE QR CODE',
+        'Ler QR Code',
         managementMode
-          ? 'Identifique o insumo por código de barras ou QR para consultar, editar ou registrar movimentações.'
-          : 'Identifique o insumo por código de barras ou QR e abra a baixa sem procurar no estoque.'
+          ? 'Identifique o insumo por QR Code para consultar, editar ou registrar movimentações.'
+          : 'Identifique o insumo por QR Code e abra a baixa sem procurar no estoque.'
       )}
       <section class="scanner-layout">
         <article class="panel qr-reader-card">
           <div class="settings-card-head">
             <span>${icon('qr-code', 21)}</span>
             <div>
-              <h2>Leitor de etiquetas</h2>
-              <p>A câmera traseira oferece a leitura mais rápida.</p>
+              <h2>Leitor de QR Code</h2>
+              <p>A câmera traseira oferece a leitura mais rápida do QR Code.</p>
             </div>
           </div>
           <div class="qr-camera ${state.qrActive ? 'is-active' : ''}" id="qr-camera-box">
@@ -3136,19 +3227,23 @@
               ${icon('qr-code', 18)} ${state.qrActive ? 'Reiniciar câmera' : 'Ativar câmera'}
             </button>
             <button class="btn btn--simulation" type="button" id="btn-qr-simulate" ${state.qrSimulating || !state.products.length ? 'disabled' : ''}>
-              ${icon('trending-up', 17)} ${state.qrSimulating ? 'Lendo etiqueta...' : 'Simular leitura'}
+              ${icon('trending-up', 17)} ${state.qrSimulating ? 'Lendo QR Code...' : 'Simular leitura'}
             </button>
             ${state.qrActive ? '<button class="btn btn--light" type="button" id="btn-qr-stop">Parar</button>' : ''}
-            <label class="btn btn--light qr-upload-button">
+            <label class="btn btn--light qr-upload-button" title="Ler QR Code a partir de uma imagem">
               ${icon('upload', 17)} Ler imagem
-              <input type="file" id="qr-image-input" accept="image/*" capture="environment">
+              <input type="file" id="qr-image-input" accept="image/*" capture="environment" aria-label="Selecionar imagem com QR Code">
             </label>
           </div>
         </article>
         <aside class="panel qr-manual-card">
           <span class="section-kicker">ALTERNATIVA MANUAL</span>
           <h2>Selecionar insumo</h2>
-          <p>Se a câmera não estiver disponível, escolha o insumo para abrir o mesmo fluxo de baixa.</p>
+          <p>${
+            managementMode
+              ? 'Se a câmera não estiver disponível, escolha o insumo manualmente para consultar ou movimentar.'
+              : 'Se a câmera não estiver disponível, escolha o insumo para abrir o mesmo fluxo de baixa.'
+          }</p>
           <label class="form-field">
             <span>Insumo</span>
             <select id="qr-manual-select">
@@ -3166,7 +3261,11 @@
           </button>
           <div class="qr-reader-tip">
             ${icon('check', 16)}
-            <span>O produto será preenchido automaticamente no formulário de baixa.</span>
+            <span>${
+              managementMode
+                ? 'Os detalhes do insumo serão abertos automaticamente para consulta e movimentação.'
+                : 'O insumo será preenchido automaticamente no formulário de baixa.'
+            }</span>
           </div>
         </aside>
       </section>
@@ -3190,7 +3289,7 @@
   }
 
   function onQrProductDetected(product) {
-    const canManageInventory = state.user.role !== 'operational';
+    const canManageInventory = isManagerRole(state.user.role);
     if (canManageInventory) {
       state.selectedProductId = product.id;
     } else {
@@ -3210,7 +3309,7 @@
       return;
     }
     stopQrScanner();
-    const canManage = state.user.role !== 'operational';
+    const canManage = isManagerRole(state.user.role);
     state.qrStatus = `${product.name} identificado. ${canManage ? 'Abrindo cadastro e histórico...' : 'Abrindo a baixa...'}`;
     onQrProductDetected(product);
   }
@@ -3218,7 +3317,7 @@
   async function startQrScanner() {
     const Detector = window.BarcodeDetector;
     if (!Detector) {
-      state.qrStatus = 'A leitura automática não está disponível neste navegador. Use a seleção manual.';
+      state.qrStatus = 'A leitura automática de QR Code não está disponível neste navegador. Use a seleção manual.';
       render();
       return;
     }
@@ -3243,7 +3342,7 @@
       video.srcObject = stream;
       await video.play();
 
-      const detector = new Detector({ formats: INVENTORY_CODE_FORMATS });
+      const detector = new Detector({ formats: QR_CODE_FORMATS });
       state.qrTimer = window.setInterval(async () => {
         if (!video || video.readyState < 2 || state.qrDetecting) return;
         state.qrDetecting = true;
@@ -3252,7 +3351,7 @@
           if (codes[0]?.rawValue) completeQrDetection(codes[0].rawValue);
         } catch {
           const el = document.getElementById('qr-status-text');
-          if (el) el.textContent = 'Mantenha a etiqueta estável e bem iluminada.';
+          if (el) el.textContent = 'Mantenha o QR Code estável e bem iluminado.';
         } finally {
           state.qrDetecting = false;
         }
@@ -3274,7 +3373,7 @@
     }
     try {
       const bitmap = await createImageBitmap(file);
-      const codes = await new Detector({ formats: INVENTORY_CODE_FORMATS }).detect(bitmap);
+      const codes = await new Detector({ formats: QR_CODE_FORMATS }).detect(bitmap);
       bitmap.close();
       if (!codes[0]?.rawValue) {
         state.qrStatus = 'Nenhum QR Code foi encontrado nessa imagem.';
@@ -3299,7 +3398,7 @@
     stopQrScanner();
     state.qrActive = true;
     state.qrSimulating = true;
-    state.qrStatus = `Simulando leitura da etiqueta ${demo.code}...`;
+    state.qrStatus = `Simulando leitura do QR Code ${demo.code}...`;
     render();
     window.setTimeout(() => {
       state.qrSimulating = false;
@@ -3382,8 +3481,9 @@
           <p>${esc(desc)}</p>
           <div class="permission-list">
             <span>${icon('check', 14)} Movimentar estoque</span>
-            <span>${icon('check', 14)} Criar etiquetas</span>
-            ${role !== 'operational' ? `<span>${icon('check', 14)} Cadastrar e nomear insumos</span>` : ''}
+            <span>${icon('check', 14)} Criar e ler QR Code</span>
+            ${isManagerRole(role) ? `<span>${icon('check', 14)} Cadastrar e nomear insumos</span>` : ''}
+            ${canViewFinancialData() ? `<span>${icon('check', 14)} Visualizar valores financeiros do estoque</span>` : ''}
             ${role === 'owner' ? `<span>${icon('check', 14)} Gerenciar equipe</span>` : ''}
           </div>
         </article>
@@ -3793,6 +3893,7 @@
   }
 
   function productDetailDrawerHtml(product, canManage) {
+    const canSeeFinancial = canViewFinancialData();
     const lastEntry = state.movements.find(
       (m) =>
         m.type === 'entry' &&
@@ -3832,7 +3933,7 @@
           <span>Último fornecedor</span>
           <strong>${esc(lastEntry?.supplier || 'Não informado')}</strong>
         </div>
-        ${canManage ? `<div><span>Custo unitário</span><strong>${esc(money(product.unitCost || 0))}</strong></div>` : ''}
+        ${canManage && canSeeFinancial ? `<div><span>Custo unitário</span><strong>${esc(money(product.unitCost || 0))}</strong></div>` : ''}
       `;
     } else if (cls === 'disposable') {
       detailItemsHtml = `
@@ -3852,7 +3953,7 @@
           <span>Último fornecedor</span>
           <strong>${esc(lastEntry?.supplier || 'Não informado')}</strong>
         </div>
-        ${canManage ? `<div><span>Custo unitário</span><strong>${esc(money(product.unitCost || 0))}</strong></div>` : ''}
+        ${canManage && canSeeFinancial ? `<div><span>Custo unitário</span><strong>${esc(money(product.unitCost || 0))}</strong></div>` : ''}
       `;
     } else if (cls === 'soft') {
       detailItemsHtml = `
@@ -3880,7 +3981,7 @@
           <span>Último fornecedor</span>
           <strong>${esc(lastEntry?.supplier || 'Não informado')}</strong>
         </div>
-        ${canManage ? `<div><span>Custo unitário</span><strong>${esc(money(product.unitCost || 0))}</strong></div>` : ''}
+        ${canManage && canSeeFinancial ? `<div><span>Custo unitário</span><strong>${esc(money(product.unitCost || 0))}</strong></div>` : ''}
       `;
     } else if (cls === 'syrup') {
       detailItemsHtml = `
@@ -3926,7 +4027,7 @@
           <span>Último fornecedor</span>
           <strong>${esc(lastEntry?.supplier || 'Não informado')}</strong>
         </div>
-        ${canManage ? `<div><span>Custo unitário</span><strong>${esc(money(product.unitCost || 0))}</strong></div>` : ''}
+        ${canManage && canSeeFinancial ? `<div><span>Custo unitário</span><strong>${esc(money(product.unitCost || 0))}</strong></div>` : ''}
       `;
     } else {
       detailItemsHtml = `
@@ -3950,7 +4051,7 @@
           <span>Último fornecedor</span>
           <strong>${esc(lastEntry?.supplier || 'Não informado')}</strong>
         </div>
-        ${canManage ? `<div><span>Custo unitário</span><strong>${esc(money(product.unitCost || 0))}</strong></div>` : ''}
+        ${canManage && canSeeFinancial ? `<div><span>Custo unitário</span><strong>${esc(money(product.unitCost || 0))}</strong></div>` : ''}
       `;
     }
 
@@ -4216,10 +4317,16 @@
                   <span>Estoque mínimo</span>
                   <input name="minimumStock" type="number" min="0" step="0.01" value="${esc(product.minimumStock)}" required>
                 </label>
+                ${
+                  canSeeFinancial
+                    ? `
                 <label class="form-field">
                   <span>Custo unitário</span>
                   <input name="unitCost" type="number" min="0" step="0.01" value="${esc(product.unitCost || 0)}">
                 </label>
+                `
+                    : ''
+                }
                 <div class="form-grid-contents" data-product-dynamic-container>
                   ${productDynamicControlFieldsHtml({
                     mode: 'edit',
@@ -4288,6 +4395,10 @@
   function movementModalHtml() {
     const kind = state.modal;
     const isProduct = kind === 'product';
+    if ((isProduct || kind === 'entry') && !isManagerRole(state.user?.role)) {
+      return '';
+    }
+    const canSeeFinancial = canViewFinancialData();
     const today = new Date().toISOString().slice(0, 10);
     const selectableProducts = state.products.filter(
       (p) => p.active !== false || String(p.id) === String(state.movementProduct)
@@ -4377,10 +4488,16 @@
                   <span>Estoque mínimo</span>
                   <input name="minimumStock" type="number" min="0" step="any" required value="${esc(draft?.minimumStock || '')}" placeholder="0">
                 </label>
+                ${
+                  canSeeFinancial
+                    ? `
                 <label class="form-field">
                   <span>Custo unitário</span>
                   <input name="unitCost" type="number" min="0" step="any" value="${esc(draft?.unitCost || '')}" placeholder="0,00">
                 </label>
+                `
+                    : ''
+                }
                 <div class="form-grid-contents" data-product-dynamic-container>
                   ${productDynamicControlFieldsHtml({
                     mode: 'create',
@@ -4432,10 +4549,16 @@
                     <span>Data de recebimento</span>
                     <input name="receivedDate" type="date" value="${today}" required>
                   </label>
+                  ${
+                    canSeeFinancial
+                      ? `
                   <label class="form-field">
                     <span>Custo unitário</span>
                     <input name="unitCost" type="number" min="0" step="any" required placeholder="0,00">
                   </label>
+                  `
+                      : ''
+                  }
                   <div class="form-grid-contents" id="modal-entry-date-fields">
                     ${entryDynamicDateFieldsHtml(preselectedProduct)}
                   </div>
@@ -4455,7 +4578,7 @@
                     </select>
                   </label>
                   ${
-                    state.user.role === 'operational'
+                    !isManagerRole(state.user.role)
                       ? `
                     <label class="form-field full-width">
                       <span>Identificação operacional</span>
@@ -4504,9 +4627,13 @@
     const prevSidebar = state.mobile ? document.querySelector('.sidebar') : null;
     const prevSidebarScrollTop = prevSidebar ? prevSidebar.scrollTop : 0;
 
-    const canManageInventory = state.user.role !== 'operational';
-    const canPurchase = state.user.role !== 'operational';
+    const canManageInventory = isManagerRole(state.user.role);
+    const canSeeFinancial = canViewFinancialData();
+    const canPurchase = canManageInventory && canSeeFinancial;
     const isOwner = state.user.role === 'owner';
+    if (!canAccessScreen(state.active)) {
+      state.active = 'Visão geral';
+    }
     const initials = (state.user.name || 'US')
       .split(' ')
       .slice(0, 2)
@@ -4520,7 +4647,7 @@
       { label: 'Movimentações', icon: 'history', show: true },
       { label: 'Alertas', icon: 'bell', show: true },
       { label: 'Compras', icon: 'shopping-cart', show: canPurchase },
-      { label: 'Relatórios', icon: 'bar-chart-3', show: canPurchase },
+      { label: 'Relatórios', icon: 'bar-chart-3', show: canSeeFinancial },
       { label: 'Equipe', icon: 'users-round', show: isOwner },
       { label: 'Etiquetas', icon: 'qr-code', show: true },
       { label: 'Ler QR Code', icon: 'qr-code', show: true },
@@ -4532,7 +4659,7 @@
     else if (state.active === 'Movimentações') pageContent = movementsHtml(canManageInventory);
     else if (state.active === 'Alertas') pageContent = alertsHtml();
     else if (state.active === 'Compras' && canPurchase) pageContent = purchasesHtml();
-    else if (state.active === 'Relatórios' && canPurchase) pageContent = reportsHtml(isOwner);
+    else if (state.active === 'Relatórios' && canSeeFinancial) pageContent = reportsHtml(isOwner);
     else if (state.active === 'Equipe' && isOwner) pageContent = teamHtml();
     else if (state.active === 'Etiquetas') pageContent = labelsHtml();
     else if (state.active === 'Ler QR Code') pageContent = qrScannerHtml(canManageInventory);
@@ -4750,7 +4877,11 @@
       return;
     }
     if (target.hasAttribute('data-open-modal')) {
-      state.modal = target.getAttribute('data-open-modal');
+      const requestedModal = target.getAttribute('data-open-modal');
+      if ((requestedModal === 'product' || requestedModal === 'entry') && !isManagerRole(state.user?.role)) {
+        return;
+      }
+      state.modal = requestedModal;
       state.modalError = '';
       state.modalExitReason = '';
       if (state.modal === 'product') {
@@ -4801,6 +4932,9 @@
     }
     if (target.hasAttribute('data-drawer-movement')) {
       const kind = target.getAttribute('data-drawer-movement');
+      if (kind === 'entry' && !isManagerRole(state.user?.role)) {
+        return;
+      }
       state.movementProduct = String(state.selectedProductId || '');
       state.selectedProductId = null;
       state.modal = kind;
@@ -4974,6 +5108,7 @@
       return;
     }
     if (el.hasAttribute('data-cmv')) {
+      if (!canViewFinancialData() || state.user?.role !== 'owner') return;
       const key = el.getAttribute('data-cmv');
       state[key] = Number(el.value) || 0;
       updateReportDynamicNumbers();
@@ -5018,6 +5153,7 @@
       return;
     }
     if (el.id === 'season-select') {
+      if (!canViewFinancialData() || state.user?.role !== 'owner') return;
       state.season = el.value;
       updateReportDynamicNumbers();
       return;
@@ -5311,6 +5447,10 @@
     getBrasiliaGreeting,
     generateUniqueProductCode,
     STOCK_LOCATIONS: [...STOCK_LOCATIONS],
+    QR_CODE_FORMATS: [...QR_CODE_FORMATS],
+    isManagerRole,
+    canViewFinancialData,
+    canAccessScreen,
     renewSessionIfActive,
     getCompatibleUnits,
     convertToProductUnit,
@@ -5320,7 +5460,7 @@
   if (state.user) {
     startSessionKeepalive();
     const interruptedDraft = loadProductDraft();
-    if (interruptedDraft && interruptedDraft.interrupted && state.user.role !== 'operational') {
+    if (interruptedDraft && interruptedDraft.interrupted && isManagerRole(state.user.role)) {
       delete interruptedDraft.interrupted;
       saveProductDraftObject(interruptedDraft);
       state.productFormDraft = interruptedDraft;

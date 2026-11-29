@@ -6,6 +6,12 @@ require_once __DIR__ . '/config/auth.php';
 $dbError = null;
 $initialState = [
     'user'           => null,
+    'permissions'    => [
+        'canViewFinancial'   => false,
+        'canManageInventory' => false,
+        'canPurchase'        => false,
+        'canManageTeam'      => false,
+    ],
     'products'       => [],
     'movements'      => [],
     'receipts'       => [],

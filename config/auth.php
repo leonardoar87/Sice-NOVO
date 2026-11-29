@@ -406,6 +406,15 @@ function is_manager(array $user): bool
 }
 
 /**
+ * Somente Proprietário (owner) e Almoxarife (storekeeper) podem acessar
+ * informações financeiras do estoque (custos, valores, compras e relatórios).
+ */
+function can_view_financial_data(array $user): bool
+{
+    return in_array($user['role'] ?? '', ['owner', 'storekeeper'], true);
+}
+
+/**
  * Garante que a tabela de chamados de suporte exista mesmo em bancos já importados.
  */
 function ensure_support_tickets_table(PDO $pdo): void
@@ -436,16 +445,22 @@ function fetch_app_state(array $user): array
 {
     $pdo = db();
     ensure_inventory_schema($pdo);
-    $canPurchase = ($user['role'] !== 'operational');
-    $canManageTeam = ($user['role'] === 'owner');
+    $canManageInventory = is_manager($user);
+    $canViewFinancial = can_view_financial_data($user);
+    $canPurchase = $canManageInventory && $canViewFinancial;
+    $canManageTeam = (($user['role'] ?? '') === 'owner');
 
-    // 1. Produtos
-    $productsStmt = $pdo->query(
-        'SELECT id, name, category, catalog_type, code, location, quantity, unit,
+    // 1. Produtos (omite unit_cost na consulta e no payload para perfis operacionais)
+    $productSelectCols = 'id, name, category, catalog_type, code, location, quantity, unit,
                 minimum_stock, expiry, purchased_at, manufactured_at, handled_at,
                 expiry_date, expiry_indeterminate, package_status,
                 shelf_life_after_opening_days, opened_expiry_date,
-                unit_cost, active, status, accent, created_at, updated_at
+                active, status, accent, created_at, updated_at';
+    if ($canViewFinancial) {
+        $productSelectCols .= ', unit_cost';
+    }
+    $productsStmt = $pdo->query(
+        'SELECT ' . $productSelectCols . '
          FROM inventory_products
          ORDER BY name ASC
          LIMIT 500'
@@ -483,23 +498,29 @@ function fetch_app_state(array $user): array
             'packageStatus'             => $resolvedCatalogType === 'syrup' ? ($row['package_status'] ?: 'closed') : null,
             'shelfLifeAfterOpeningDays' => $resolvedCatalogType === 'syrup' ? $shelfLifeDays : null,
             'openedExpiryDate'          => $resolvedCatalogType === 'syrup' ? $openedExpiry : null,
-            'unitCost'                  => $row['unit_cost'] !== null ? (float) $row['unit_cost'] : 0.0,
             'active'                    => (bool) ((int) $row['active']),
             'status'                    => (string) $row['status'],
             'accent'                    => $row['accent'] ?: '#376759',
             'createdAt'                 => str_replace(' ', 'T', (string) $row['created_at']),
             'updatedAt'                 => str_replace(' ', 'T', (string) $row['updated_at']),
         ];
+        if ($canViewFinancial) {
+            $item['unitCost'] = $row['unit_cost'] !== null ? (float) $row['unit_cost'] : 0.0;
+        }
         $products[] = $item;
         $productsById[$item['id']] = $item;
     }
 
-    // 2. Movimentações
-    $movStmt = $pdo->query(
-        'SELECT m.id, m.product_id, m.type, m.quantity, m.unit, m.reason, m.other_reason,
-                m.supplier, m.received_date, m.unit_cost, m.manufactured_at, m.expiry_date,
+    // 2. Movimentações (omite unit_cost na consulta e no payload para perfis operacionais)
+    $movSelectCols = 'm.id, m.product_id, m.type, m.quantity, m.unit, m.reason, m.other_reason,
+                m.supplier, m.received_date, m.manufactured_at, m.expiry_date,
                 m.operational_area, m.created_by, m.created_at,
-                u.name AS user_name, u.email AS user_email, u.role AS user_role
+                u.name AS user_name, u.email AS user_email, u.role AS user_role';
+    if ($canViewFinancial) {
+        $movSelectCols .= ', m.unit_cost';
+    }
+    $movStmt = $pdo->query(
+        'SELECT ' . $movSelectCols . '
          FROM inventory_movements m
          LEFT JOIN users u ON u.id = m.created_by
          ORDER BY m.created_at DESC, m.id DESC
@@ -508,7 +529,7 @@ function fetch_app_state(array $user): array
     $movements = [];
     foreach ($movStmt->fetchAll() as $row) {
         $pid = (int) $row['product_id'];
-        $movements[] = [
+        $movItem = [
             'id'              => (int) $row['id'],
             'type'            => (string) $row['type'],
             'quantity'        => (float) $row['quantity'],
@@ -518,7 +539,6 @@ function fetch_app_state(array $user): array
             'operationalArea' => $row['operational_area'],
             'supplier'        => $row['supplier'],
             'receivedDate'    => $row['received_date'],
-            'unitCost'        => $row['unit_cost'] !== null ? (float) $row['unit_cost'] : null,
             'manufacturedAt'  => $row['manufactured_at'],
             'expiryDate'      => $row['expiry_date'],
             'createdAt'       => str_replace(' ', 'T', (string) $row['created_at']),
@@ -530,6 +550,10 @@ function fetch_app_state(array $user): array
                 'role'  => (string) ($row['user_role'] ?? 'operational'),
             ],
         ];
+        if ($canViewFinancial) {
+            $movItem['unitCost'] = $row['unit_cost'] !== null ? (float) $row['unit_cost'] : null;
+        }
+        $movements[] = $movItem;
     }
 
     // 3. Comprovantes (apenas proprietário e almoxarife)
@@ -674,6 +698,12 @@ function fetch_app_state(array $user): array
 
     return [
         'user'           => $user,
+        'permissions'    => [
+            'canViewFinancial'   => $canViewFinancial,
+            'canManageInventory' => $canManageInventory,
+            'canPurchase'        => $canPurchase,
+            'canManageTeam'      => $canManageTeam,
+        ],
         'products'       => $products,
         'movements'      => $movements,
         'receipts'       => $receipts,
